@@ -8,6 +8,7 @@ use App\Models\Impor;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Maatwebsite\Excel\Facades\Excel;
+use Illuminate\Support\Facades\Auth;
 use Throwable;
 
 class ImporController extends Controller
@@ -41,7 +42,7 @@ class ImporController extends Controller
             'data_gagal' => 0,
             'status' => 'diproses',
             'keterangan' => 'Proses import sedang berlangsung.',
-            'user_id' => null,
+            'user_id' => Auth::id(),
         ]);
 
         $dataImport = new DataHarianImport($impor->id);

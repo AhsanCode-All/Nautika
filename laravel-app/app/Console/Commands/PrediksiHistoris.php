@@ -60,14 +60,6 @@ class PrediksiHistoris extends Command
         foreach ($tanggalList as $tanggalRaw) {
             $tanggal = Carbon::parse($tanggalRaw)->toDateString();
 
-            $statusLama = StatusPrediksi::whereDate('tanggal', $tanggal)->first();
-
-            if ($statusLama && $statusLama->status === 'berhasil') {
-                $this->line("[LEWATI] {$tanggal} - sudah berhasil.");
-                $dilewati++;
-                continue;
-            }
-
             $this->info("[PROSES] {$tanggal}");
 
             $statusPrediksi = null;
@@ -84,18 +76,29 @@ class PrediksiHistoris extends Command
                     );
                 }
 
-                $statusPrediksi = StatusPrediksi::updateOrCreate(
-                    ['tanggal' => $tanggal],
-                    [
-                        'status' => 'diproses',
-                        'model_versi' => 'Random Forest Tuned',
-                        'is_simulasi' => false,
-                        'total_data' => 0,
-                        'pesan' => null,
-                        'mulai_diproses' => now(),
-                        'selesai_diproses' => null,
-                    ]
-                );
+                $statusPrediksi = StatusPrediksi::whereDate('tanggal', $tanggal)
+                    ->first();
+
+                $dataStatus = [
+                    'status' => 'diproses',
+                    'model_versi' => 'SVM Calibrated (Linear, C=100)',
+                    'is_simulasi' => false,
+                    'total_data' => 0,
+                    'pesan' => null,
+                    'mulai_diproses' => now(),
+                    'selesai_diproses' => null,
+                ];
+
+                if ($statusPrediksi) {
+                    $statusPrediksi->update($dataStatus);
+                } else {
+                    $statusPrediksi = StatusPrediksi::create(
+                        array_merge(
+                            ['tanggal' => $tanggal],
+                            $dataStatus
+                        )
+                    );
+                }
 
                 $hasil = [];
 
@@ -153,19 +156,22 @@ class PrediksiHistoris extends Command
 
                 DB::transaction(function () use ($hasil, $statusPrediksi, $tanggal) {
                     foreach ($hasil as $item) {
-                        Prediksi::updateOrCreate(
-                            [
-                                'kelurahan_id' => $item['kelurahan_id'],
-                                'tanggal' => $tanggal,
-                            ],
-                            $item
-                        );
+                        $prediksi = Prediksi::where('kelurahan_id', $item['kelurahan_id'])
+                            ->whereDate('tanggal', $tanggal)
+                            ->first();
+
+                        if ($prediksi) {
+                            $prediksi->update($item);
+                        } else {
+                            Prediksi::create($item);
+                        }
                     }
 
                     $statusPrediksi->update([
                         'status' => 'berhasil',
+                        'model_versi' => 'SVM Calibrated (Linear, C=100)',
                         'total_data' => count($hasil),
-                        'pesan' => 'Prediksi berhasil untuk seluruh kelurahan.',
+                        'pesan' => 'Prediksi berhasil menggunakan dataset implementasi terbaru.',
                         'selesai_diproses' => now(),
                     ]);
                 });

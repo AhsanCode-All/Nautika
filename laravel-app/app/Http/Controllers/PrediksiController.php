@@ -56,18 +56,32 @@ class PrediksiController extends Controller
         $statusPrediksi = null;
 
         try {
-            $statusPrediksi = StatusPrediksi::updateOrCreate(
-                ['tanggal' => $tanggal],
-                [
-                    'status' => 'diproses',
-                    'model_versi' => 'Random Forest Tuned',
-                    'is_simulasi' => false,
-                    'total_data' => 0,
-                    'pesan' => null,
-                    'mulai_diproses' => now(),
-                    'selesai_diproses' => null,
-                ]
-            );
+
+            $statusPrediksi = StatusPrediksi::whereDate('tanggal', $tanggal)
+                ->first();
+
+            $dataStatus = [
+                'status' => 'diproses',
+                'model_versi' => 'SVM Calibrated (Linear, C=100)',
+                'is_simulasi' => false,
+                'total_data' => 0,
+                'pesan' => null,
+                'mulai_diproses' => now(),
+                'selesai_diproses' => null,
+            ];
+
+            if ($statusPrediksi) {
+                // Jika tanggal sudah ada, perbarui record lama.
+                $statusPrediksi->update($dataStatus);
+            } else {
+                // Jika belum ada, buat record baru.
+                $statusPrediksi = StatusPrediksi::create(
+                    array_merge(
+                        ['tanggal' => $tanggal],
+                        $dataStatus
+                    )
+                );
+            }
 
             $hasil = [];
 
@@ -80,15 +94,39 @@ class PrediksiController extends Controller
                     );
                 }
 
+                // Memastikan seluruh fitur tersedia
+                $fitur = [
+                    'elevasi' => $wilayah->elevasi,
+                    'curah_hujan' => $data->curah_hujan,
+                    'pasang_tertinggi' => $data->pasang_tertinggi,
+                    'gelombang_tertinggi' => $data->gelombang_tertinggi,
+                    'jarak_pantai' => $wilayah->jarak_pantai,
+                ];
+
+                foreach ($fitur as $namaFitur => $nilai) {
+                    if ($nilai === null || !is_numeric($nilai)) {
+                        throw new \RuntimeException(
+                            "Fitur {$namaFitur} untuk {$wilayah->nama_kelurahan} tidak valid atau kosong."
+                        );
+                    }
+
+                    if (!is_finite((float) $nilai)) {
+                        throw new \RuntimeException(
+                            "Fitur {$namaFitur} untuk {$wilayah->nama_kelurahan} tidak memiliki nilai numerik yang valid."
+                        );
+                    }
+                }
+
+                // Mengirim data ke FastAPI
                 $response = Http::timeout(30)
                     ->post(
                         rtrim(config('services.fastapi.url'), '/') . '/predict',
                         [
-                            'elevasi' => (float) $wilayah->elevasi,
-                            'curah_hujan' => (float) $data->curah_hujan,
-                            'pasang_tertinggi' => (float) $data->pasang_tertinggi,
-                            'gelombang_tertinggi' => (float) $data->gelombang_tertinggi,
-                            'jarak_pantai' => (float) $wilayah->jarak_pantai,
+                            'elevasi' => (float) $fitur['elevasi'],
+                            'curah_hujan' => (float) $fitur['curah_hujan'],
+                            'pasang_tertinggi' => (float) $fitur['pasang_tertinggi'],
+                            'gelombang_tertinggi' => (float) $fitur['gelombang_tertinggi'],
+                            'jarak_pantai' => (float) $fitur['jarak_pantai'],
                         ]
                     );
 
@@ -102,10 +140,12 @@ class PrediksiController extends Controller
                 $hasilApi = $response->json();
 
                 if (
+                    !is_array($hasilApi) ||
                     !isset($hasilApi['prediction']) ||
                     !isset($hasilApi['probability']) ||
                     !in_array($hasilApi['prediction'], [0, 1], true) ||
                     !is_numeric($hasilApi['probability']) ||
+                    !is_finite((float) $hasilApi['probability']) ||
                     $hasilApi['probability'] < 0 ||
                     $hasilApi['probability'] > 1
                 ) {
@@ -118,9 +158,14 @@ class PrediksiController extends Controller
                     'kelurahan_id' => $wilayah->id,
                     'status_prediksi_id' => $statusPrediksi->id,
                     'tanggal' => $tanggal,
-                    'probabilitas' => $hasilApi['probability'],
+                    'probabilitas' => (float) $hasilApi['probability'],
+
+                    // Sementara menggunakan nilai lama.
+                    // Kategori risiko perlu ditentukan berdasarkan
+                    // ambang probabilitas yang disepakati.
                     'tingkat' => 'rendah',
-                    'is_banjir' => $hasilApi['prediction'],
+
+                    'is_banjir' => (int) $hasilApi['prediction'],
                 ];
             }
 
@@ -130,39 +175,41 @@ class PrediksiController extends Controller
                 $request,
                 $tanggal
             ) {
-                foreach ($hasil as $item) {
-                    Prediksi::updateOrCreate(
-                        [
-                            'kelurahan_id' => $item['kelurahan_id'],
-                            'tanggal' => $tanggal,
-                        ],
-                        $item
-                    );
-                }
 
+                foreach ($hasil as $item) {
+                    $prediksi = Prediksi::where('kelurahan_id', $item['kelurahan_id'])
+                        ->whereDate('tanggal', $tanggal)
+                        ->first();
+
+                    if ($prediksi) {
+                        $prediksi->update($item);
+                    } else {
+                        Prediksi::create($item);
+                    }
+                }
+                
                 $statusPrediksi->update([
                     'status' => 'berhasil',
                     'total_data' => count($hasil),
-                    'pesan' => 'Prediksi berhasil untuk seluruh kelurahan.',
+                    'pesan' => 'Prediksi SVM Calibrated berhasil untuk seluruh kelurahan.',
                     'selesai_diproses' => now(),
                 ]);
 
                 LogAktivitas::create([
                     'user_id' => $request->user()?->id,
                     'aktivitas' => 'Prediksi Banjir Rob',
-                    'deskripsi' => "Prediksi tanggal {$tanggal} berhasil untuk "
+                    'deskripsi' => "Prediksi SVM tanggal {$tanggal} berhasil untuk "
                         . count($hasil) . ' kelurahan.',
                     'ip_address' => $request->ip(),
                     'user_agent' => $request->userAgent(),
                 ]);
             });
 
-            return redirect()
-                ->route('admin.prediksi.index')
-                ->with('success', 'Prediksi berhasil untuk 31 kelurahan.');
-
+            return redirect()->route('admin.peta.index')
+                ->with('success', 'Prediksi SVM berhasil untuk 31 kelurahan.');
+        
         } catch (\Throwable $error) {
-            Log::error('Proses prediksi gagal', [
+            Log::error('Proses prediksi SVM gagal', [
                 'tanggal' => $tanggal,
                 'error' => $error->getMessage(),
             ]);

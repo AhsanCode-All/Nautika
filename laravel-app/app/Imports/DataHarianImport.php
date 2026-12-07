@@ -5,10 +5,10 @@ namespace App\Imports;
 use App\Models\Kelurahan;
 use App\Models\DataHarian;
 use Illuminate\Support\Collection;
-use Maatwebsite\Excel\Concerns\ToCollection;
-use Maatwebsite\Excel\Concerns\WithStartRow;
 use Carbon\Carbon;
 use PhpOffice\PhpSpreadsheet\Shared\Date;
+use Maatwebsite\Excel\Concerns\ToCollection;
+use Maatwebsite\Excel\Concerns\WithStartRow;
 use RuntimeException;
 
 class DataHarianImport implements ToCollection, WithStartRow
@@ -31,36 +31,34 @@ class DataHarianImport implements ToCollection, WithStartRow
 
     public function collection(Collection $rows): void
     {
-        // Abaikan baris yang benar-benar kosong
+        // 1. Abaikan baris yang benar-benar kosong
         $rows = $rows->filter(function ($row) {
             return $row->filter(
                 fn ($value) => $value !== null && $value !== ''
             )->isNotEmpty();
-        });
+        })->values();
 
         $this->totalData = $rows->count();
 
-        // Validasi jumlah baris dataset implementasi
-        if ($this->totalData !== 8463) {
+        if ($this->totalData === 0) {
+            throw new RuntimeException('File Excel tidak memiliki data.');
+        }
+
+        // 2. Ambil master kelurahan
+        $masterKelurahan = Kelurahan::all()
+            ->keyBy(fn ($item) => trim($item->nama_kelurahan));
+
+        if ($masterKelurahan->count() !== 31) {
             throw new RuntimeException(
-                "Jumlah data tidak sesuai. Ditemukan {$this->totalData} baris, seharusnya 8463."
+                'Data master kelurahan harus berjumlah 31.'
             );
         }
 
-        // Validasi jumlah kelurahan
-        $namaKelurahan = $rows
-            ->map(fn ($row) => trim((string) $row[1]))
-            ->unique()
-            ->values();
-
-        if ($namaKelurahan->count() !== 31) {
-            throw new RuntimeException(
-                "Dataset harus memiliki 31 kelurahan. Ditemukan {$namaKelurahan->count()}."
-            );
-        }
-
-        // Ambil master kelurahan
-        $masterKelurahan = Kelurahan::all()->keyBy('nama_kelurahan');
+        // 3. Siapkan data untuk divalidasi
+        $dataValid = [];
+        $kelurahanPerTanggal = [];
+        $pasanganUnik = [];
+        $dataMasterKelurahan = [];
 
         foreach ($rows as $index => $row) {
             $nomorBaris = $index + 2;
@@ -72,13 +70,16 @@ class DataHarianImport implements ToCollection, WithStartRow
                 );
             }
 
+            // Validasi nama kelurahan
             $nama = trim((string) $row[1]);
 
-            if (!$masterKelurahan->has($nama)) {
+            if ($nama === '' || !$masterKelurahan->has($nama)) {
                 throw new RuntimeException(
                     "Kelurahan '{$nama}' tidak ditemukan pada baris {$nomorBaris}."
                 );
             }
+
+            $kelurahan = $masterKelurahan->get($nama);
 
             // Validasi tanggal
             try {
@@ -97,38 +98,108 @@ class DataHarianImport implements ToCollection, WithStartRow
                 );
             }
 
-            // Validasi nilai numerik
+            // Validasi lima fitur numerik
+            $nilai = [];
+
             foreach ([2, 3, 4, 5, 6] as $kolom) {
-                if (!is_numeric($row[$kolom])) {
+                if (
+                    !is_numeric($row[$kolom]) ||
+                    !is_finite((float) $row[$kolom])
+                ) {
                     throw new RuntimeException(
-                        "Nilai kolom numerik tidak valid pada baris {$nomorBaris}."
+                        "Nilai numerik tidak valid pada baris {$nomorBaris}."
                     );
                 }
+
+                $nilai[$kolom] = (float) $row[$kolom];
             }
 
-            $kelurahan = $masterKelurahan->get($nama);
+            // Validasi duplikasi tanggal dan kelurahan
+            $kunci = $tanggal . '|' . $kelurahan->id;
 
-            // Perbarui data wilayah
-            $kelurahan->update([
-                'elevasi' => $row[2],
-                'jarak_pantai' => $row[6],
+            if (isset($pasanganUnik[$kunci])) {
+                throw new RuntimeException(
+                    "Duplikasi data tanggal {$tanggal} dan kelurahan {$nama}."
+                );
+            }
+
+            $pasanganUnik[$kunci] = true;
+
+            // Hitung jumlah kelurahan pada setiap tanggal
+            $kelurahanPerTanggal[$tanggal][$kelurahan->id] = true;
+
+            // Siapkan data untuk upsert
+            $dataValid[] = [
+                'kelurahan_id' => $kelurahan->id,
+                'tanggal' => $tanggal,
+                'curah_hujan' => $nilai[3],
+                'pasang_tertinggi' => $nilai[4],
+                'gelombang_tertinggi' => $nilai[5],
+                'impor_id' => $this->imporId,
+                'created_at' => now(),
+                'updated_at' => now(),
+            ];
+
+            // Simpan data master terbaru
+            $dataMasterKelurahan[$kelurahan->id] = [
+                'model' => $kelurahan,
+                'elevasi' => $nilai[2],
+                'jarak_pantai' => $nilai[6],
+            ];
+        }
+
+        // 4. Pastikan terdapat tepat 31 kelurahan
+        $seluruhKelurahan = collect($dataValid)
+            ->pluck('kelurahan_id')
+            ->unique();
+
+        if ($seluruhKelurahan->count() !== 31) {
+            throw new RuntimeException(
+                'Dataset harus memiliki tepat 31 kelurahan.'
+            );
+        }
+
+        // 5. Pastikan setiap tanggal memiliki 31 kelurahan
+        foreach ($kelurahanPerTanggal as $tanggal => $kelurahan) {
+            if (count($kelurahan) !== 31) {
+                throw new RuntimeException(
+                    "Tanggal {$tanggal} hanya memiliki "
+                    . count($kelurahan)
+                    . ' kelurahan. Setiap tanggal wajib memiliki 31 kelurahan.'
+                );
+            }
+        }
+
+        /*
+         * 6. Simpan data menggunakan Append + Update.
+         *
+         * Tidak ada penghapusan seluruh data_harian.
+         * Data lama di luar periode impor tetap dipertahankan.
+         */
+
+        // Perbarui elevasi dan jarak pantai
+        foreach ($dataMasterKelurahan as $item) {
+            $item['model']->update([
+                'elevasi' => $item['elevasi'],
+                'jarak_pantai' => $item['jarak_pantai'],
             ]);
+        }
 
-            // Simpan data harian
-            DataHarian::updateOrCreate(
+        // Insert data baru atau update data yang sudah ada
+        foreach (array_chunk($dataValid, 500) as $batch) {
+            DataHarian::upsert(
+                $batch,
+                ['kelurahan_id', 'tanggal'],
                 [
-                    'kelurahan_id' => $kelurahan->id,
-                    'tanggal' => $tanggal,
-                ],
-                [
-                    'curah_hujan' => $row[3],
-                    'pasang_tertinggi' => $row[4],
-                    'gelombang_tertinggi' => $row[5],
-                    'impor_id' => $this->imporId,
+                    'curah_hujan',
+                    'pasang_tertinggi',
+                    'gelombang_tertinggi',
+                    'impor_id',
+                    'updated_at',
                 ]
             );
-
-            $this->dataBerhasil++;
         }
+
+        $this->dataBerhasil = count($dataValid);
     }
 }

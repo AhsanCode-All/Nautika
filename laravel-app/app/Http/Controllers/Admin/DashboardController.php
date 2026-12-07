@@ -2,6 +2,8 @@
 
 namespace App\Http\Controllers\Admin;
 
+use App\Models\ForecastRun;
+use App\Models\ForecastPrediksi;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Support\Facades\DB;
 use App\Http\Controllers\Controller;
@@ -58,6 +60,37 @@ class DashboardController extends Controller
             ->orderByDesc('tanggal')
             ->first();
 
+        // Statistik forecast operasional
+        $forecastTerakhir = ForecastRun::where('status', 'berhasil')
+            ->latest('waktu_pengambilan')
+            ->first();
+
+        $totalForecast = 0;
+        $totalForecastBanjir = 0;
+        $totalForecastTidakBanjir = 0;
+        $tanggalForecastAwal = null;
+        $tanggalForecastAkhir = null;
+
+        if ($forecastTerakhir) {
+            $queryForecast = ForecastPrediksi::where(
+                'forecast_run_id',
+                $forecastTerakhir->id
+            );
+
+            $totalForecast = (clone $queryForecast)->count();
+
+            $totalForecastBanjir = (clone $queryForecast)
+                ->where('is_banjir', true)
+                ->count();
+
+            $totalForecastTidakBanjir = (clone $queryForecast)
+                ->where('is_banjir', false)
+                ->count();
+
+            $tanggalForecastAwal = $forecastTerakhir->tanggal_mulai;
+            $tanggalForecastAkhir = $forecastTerakhir->tanggal_akhir;
+        }
+
         // Aktivitas terbaru
         $aktivitasTerakhir = DB::table('log_aktivitas')
             ->latest()
@@ -77,7 +110,13 @@ class DashboardController extends Controller
             'totalTidakBanjir',
             'totalPrediksiGagal',
             'prediksiTerakhir',
-            'aktivitasTerakhir'
+            'aktivitasTerakhir',
+            'forecastTerakhir',
+            'totalForecast',
+            'totalForecastBanjir',
+            'totalForecastTidakBanjir',
+            'tanggalForecastAwal',
+            'tanggalForecastAkhir'
         ));
     }
 

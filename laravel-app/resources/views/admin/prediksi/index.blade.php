@@ -12,7 +12,7 @@
         </h1>
         <p class="mt-2 text-sm text-slate-400">
             Jalankan prediksi indikasi banjir rob menggunakan model
-            Random Forest Tuned untuk seluruh kelurahan.
+            SVM Calibrated untuk seluruh kelurahan.
         </p>
     </div>
 

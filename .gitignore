@@ -9,12 +9,14 @@ laravel-app/database/*.sqlite
 laravel-app/database/*.sqlite-*
 
 # FastAPI / Python
-machine-learning/venv/
-machine-learning/.venv/
-machine-learning/__pycache__/
-machine-learning/**/__pycache__/
-machine-learning/.env
-machine-learning/.env.*
+ml-api/venv/
+ml-api/.venv/
+ml-api/__pycache__/
+ml-api/**/__pycache__/
+ml-api/.env
+ml-api/.env.*
+ml-api/*.pyc
+ml-api/tempCodeRunnerFile.py
 
 # Editor
 .vscode/

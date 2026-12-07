@@ -9,6 +9,8 @@ use App\Http\Controllers\Admin\DashboardController;
 use App\Http\Controllers\Admin\KualitasDataController;
 use App\Http\Controllers\PrediksiController;
 use App\Http\Controllers\PetaController;
+use App\Http\Controllers\Admin\ProsesPrediksiController;
+use App\Http\Controllers\Admin\ForecastController;
 
 Route::get('/', function () {
     return view('welcome');
@@ -44,11 +46,34 @@ Route::middleware('auth')->prefix('admin')->group(function () {
     Route::get('/kualitas-data', [KualitasDataController::class, 'index'])
         ->name('admin.kualitas-data.index');
 
+    // Halaman prediksi
+    Route::get('/prediksi', [PrediksiController::class, 'index'])
+        ->name('admin.prediksi.index');
+
+    // Proses prediksi
     Route::post('/prediksi', [PrediksiController::class, 'proses'])
         ->name('admin.prediksi.proses');
 
     Route::get('/peta', [PetaController::class, 'admin'])
         ->name('admin.peta.index');
+
+    // Proses prediksi berdasarkan rentang tanggal
+    Route::post('/prediksi-periode', [ProsesPrediksiController::class, 'store'])
+        ->name('admin.prediksi.periode.store');
+
+    // Mengambil progress proses prediksi
+    Route::get('/prediksi-periode/{id}/status', [ProsesPrediksiController::class, 'status'])
+        ->name('admin.prediksi.periode.status');
+    
+    Route::get('/riwayat-prediksi', [PetaController::class, 'riwayat'])
+        ->name('admin.prediksi.riwayat');
+
+    // Mengulang seluruh tanggal prediksi yang gagal
+    Route::post('/prediksi/{id}/coba-lagi', [ProsesPrediksiController::class, 'retry'])
+        ->name('admin.prediksi.retry');
+
+    Route::post('/forecast/jalankan', [ForecastController::class, 'jalankanPrediksi'])
+        ->name('admin.forecast.jalankan');
 });
 
 // Halaman login
@@ -70,3 +95,7 @@ Route::get('/peta', [PetaController::class, 'index'])
 // API data peta
 Route::get('/api/peta-prediksi', [PetaController::class, 'data'])
     ->name('peta.data');
+
+// Halaman tentang sistem
+Route::view('/tentang', 'tentang')
+    ->name('tentang');
